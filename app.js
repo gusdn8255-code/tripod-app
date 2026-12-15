@@ -153,7 +153,18 @@ function loadDemo() {
   });
 }
 
+function accessError(e) {
+  if (e && (e.status === 401 || e.status === 403 || e.status === 404)) {
+    var x = new Error('비공개 저장소 ' + cfg.owner + '/' + cfg.repo + '에 접근할 수 없습니다. 토큰 값, 저장소 선택(tripod), 권한(Contents와 Actions 읽기 쓰기)을 확인해 주세요.');
+    x.status = e.status;
+    return x;
+  }
+  return e;
+}
 function loadRepo() {
+  return gh(repoPath()).then(function (r) { return r.json(); }, function (e) { throw accessError(e); }).then(loadRepoFiles);
+}
+function loadRepoFiles() {
   var jobs = [
     ghRaw('out/state.json', 'state'),
     ghRaw('out/prices.json', 'state'),
@@ -179,7 +190,7 @@ function load(quiet) {
   if (!quiet) $('#meta').textContent = '불러오는 중';
   var p = demo ? loadDemo() : loadRepo();
   return p.then(renderAll).catch(function (e) {
-    banner('err', '불러오기 실패: ' + e.message + (e.status === 401 ? ' (토큰 확인)' : ''), '설정', function () { show('settings'); });
+    banner('err', '불러오기 실패: ' + e.message, '설정', function () { show('settings'); });
     renderAll();
   });
 }
@@ -1068,7 +1079,7 @@ function bindSettings() {
       if (demo) { demo = false; if (location.hash === '#demo') history.replaceState(null, '', location.pathname); }
       clearBanners();
       load();
-    }).catch(function (e) { $('#cfMsg').textContent = '실패: ' + e.message; });
+    }).catch(function (e) { $('#cfMsg').textContent = '실패: ' + accessError(e).message; });
   };
   $('#cfForget').onclick = function () {
     confirmBox('토큰 지우기', '이 기기에서 GitHub 토큰을 지웁니다. 기록은 저장소에 그대로 남습니다.', '지우기', function () {
