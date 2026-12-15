@@ -1209,6 +1209,11 @@ function init() {
     });
   });
   bindSettings();
+  if (/KAKAOTALK/i.test(navigator.userAgent)) {
+    banner('warn', '카카오톡 안의 브라우저로 열려서 내 기록이 안 보일 수 있습니다. 홈 화면의 TRIPOD 앱이나 브라우저로 열어 주세요.', '브라우저로 열기', function () {
+      location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.origin + location.pathname);
+    });
+  }
   var cache = store.get(CACHE_KEY, null);
   if (!demo && cache && cache.state) {
     D.state = cache.state; D.prices = cache.prices; D.ledger = cache.ledger || D.ledger; D.settings = cache.settings; D.kakao = cache.kakao;
