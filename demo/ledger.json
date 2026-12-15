@@ -1,0 +1,107 @@
+{
+ "version": 1,
+ "sample": true,
+ "entries": [
+  {
+   "type": "deposit",
+   "date": "2026-11-17",
+   "krw": 30000000,
+   "fx": 1335.0,
+   "usd": 22471.91,
+   "id": "demo00",
+   "ts": "2026-12-01T00:00:00Z"
+  },
+  {
+   "type": "trade",
+   "date": "2026-11-17",
+   "ticker": "TQQQ",
+   "side": "buy",
+   "shares": 195,
+   "price": 51.81,
+   "fee": 0,
+   "id": "demo01",
+   "ts": "2026-12-01T00:00:01Z"
+  },
+  {
+   "type": "trade",
+   "date": "2026-11-17",
+   "ticker": "UPRO",
+   "side": "buy",
+   "shares": 53,
+   "price": 126.54,
+   "fee": 0,
+   "id": "demo02",
+   "ts": "2026-12-01T00:00:02Z"
+  },
+  {
+   "type": "trade",
+   "date": "2026-11-18",
+   "ticker": "SGOV",
+   "side": "buy",
+   "shares": 56,
+   "price": 100.6,
+   "fee": 0,
+   "id": "demo03",
+   "ts": "2026-12-01T00:00:03Z"
+  },
+  {
+   "type": "rebalance",
+   "date": "2026-11-18",
+   "stage": "BIPOD",
+   "reason": "auto",
+   "id": "demo04",
+   "ts": "2026-12-01T00:00:04Z"
+  },
+  {
+   "type": "deposit",
+   "date": "2026-12-02",
+   "krw": 2000000,
+   "fx": 1340.0,
+   "usd": 1492.53,
+   "id": "demo05",
+   "ts": "2026-12-01T00:00:05Z"
+  },
+  {
+   "type": "trade",
+   "date": "2026-12-02",
+   "ticker": "TQQQ",
+   "side": "buy",
+   "shares": 12,
+   "price": 52.27,
+   "fee": 0,
+   "id": "demo06",
+   "ts": "2026-12-01T00:00:06Z"
+  },
+  {
+   "type": "trade",
+   "date": "2026-12-02",
+   "ticker": "UPRO",
+   "side": "buy",
+   "shares": 3,
+   "price": 127.65,
+   "fee": 0,
+   "id": "demo07",
+   "ts": "2026-12-01T00:00:07Z"
+  },
+  {
+   "type": "trade",
+   "date": "2026-12-03",
+   "ticker": "SGOV",
+   "side": "buy",
+   "shares": 5,
+   "price": 100.44,
+   "fee": 0,
+   "id": "demo08",
+   "ts": "2026-12-01T00:00:08Z"
+  },
+  {
+   "type": "cash",
+   "date": "2026-12-05",
+   "kind": "dividend",
+   "usd": 21.35,
+   "note": "SGOV 분배금(샘플)",
+   "id": "demo09",
+   "ts": "2026-12-01T00:00:09Z"
+  }
+ ]
+}

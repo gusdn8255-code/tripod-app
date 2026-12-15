@@ -1,0 +1,11 @@
+{
+ "tier": "Max",
+ "app_url": "https://gusdn8255-code.github.io/tripod-app/",
+ "kakao": true,
+ "orders": {
+  "sellType": "MOC",
+  "buyBuffer": {"3": 0.07, "2": 0.05, "1": 0.03},
+  "sellBuffer": 0.09,
+  "minInvestUsd": 100
+ }
+}
