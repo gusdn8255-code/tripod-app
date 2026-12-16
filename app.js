@@ -560,7 +560,7 @@ function renderOrders() {
     return '<tr><td><b>' + esc(t) + '</b></td><td>' + fmt.sh(pos.shares[t] || 0) + '</td><td>' + fmt.usd(px[t]) + '</td><td>' + fmt.usd(v, 0) + '</td><td>' + fmt.pct(cw, 1, true) + '</td><td>' + fmt.pct(w[t] || 0, 0, true) + '</td></tr>';
   }).join('');
   $('#holdTbl').innerHTML = '<thead><tr><th>종목</th><th>보유</th><th>종가</th><th>평가</th><th>현재</th><th>목표</th></tr></thead><tbody>' + rows +
-    '<tr><td>예수금</td><td></td><td></td><td>' + fmt.usd(pos.cash, 0) + '</td><td>' + fmt.pct(V > 0 ? pos.cash / V : 0, 1, true) + '</td><td>0%</td></tr></tbody>';
+    '<tr><td>예수금' + (pos.held > 0 ? '<div class="tiny mute">출금 대기 ' + fmt.usd(pos.held, 0) + ' 포함</div>' : '') + '</td><td></td><td></td><td>' + fmt.usd(pos.cash, 0) + '</td><td>' + fmt.pct(V > 0 ? pos.cash / V : 0, 1, true) + '</td><td>0%</td></tr></tbody>';
   $('#holdAsOf').textContent = st.data_date + ' 종가';
 
   var o = C.opts(orderOpts());
@@ -570,6 +570,7 @@ function renderOrders() {
     '<p style="margin:0 0 6px"><b>SGOV</b>는 하루 가격 변동이 매우 작아 종가를 기다리지 않고 장중에 사고팝니다.</p>' +
     '<p style="margin:0" class="mute">삼성증권 mPOP의 LOC, MOC, 예약주문 메뉴 이름과 주문 마감 시각은 앱에서 확인해 주세요. 체결가는 증권사 체결 내역으로 기록하면 수익률이 정확해집니다.</p>';
   renderDeposit();
+  renderWithdraw();
 }
 
 function lastTradeDate(led) {
@@ -601,12 +602,72 @@ function renderDeposit() {
     '<div class="fs"><div class="n">1</div><div><b>환전</b><div class="big num">' + fmt.krw(krw) + ' → ' + fmt.usd(usd) + '</div>' +
     '<div class="small mute">환율 ' + fmt.n(fx, 2) + '원. 환전이 끝나면 기록하세요.</div>' +
     '<div class="row" style="margin-top:6px"><button class="btn sm pri" id="depRecord">환전 완료로 기록</button></div></div></div>' +
-    '<div class="fs"><div class="n">2</div><div><b>주문</b> <span class="small mute">' + (mode === 'invest' ? esc(D.state.stage) + ' 비율로 새 돈만 매수' : mode === 'initial' ? '첫 매수, ' + esc(D.state.stage) + ' 비율' : '리밸런싱에 새 돈 포함') + '</span><div id="depPlan"></div>' +
+    '<div class="fs"><div class="n">2</div><div><b>주문</b> <span class="small mute">' + (mode === 'invest' ? '목표 비중보다 모자란 종목부터 채우기' : mode === 'initial' ? '첫 매수, ' + esc(D.state.stage) + ' 비율' : '리밸런싱에 새 돈 포함') + '</span><div id="depPlan"></div>' +
     (err ? '<p class="neg small">' + esc(err) + '</p>' : '') + '<p class="tiny mute">환전을 기록하면 아래 지금 할 주문에 같은 내용이 나오고, 거기서 체결을 기록합니다.</p></div></div></div>';
   if (plan) renderPlan(plan, $('#depPlan'), { readonly: true });
   $('#depRecord').onclick = function () {
     mutate(function (led) { addEntry(led, { type: 'deposit', date: usSessionDate(), krw: krw, fx: fx, usd: usd }); }, 'deposit ' + usd)
       .then(function (ok) { if (ok) { $('#depKrw').value = ''; $('#depFx').value = ''; renderDeposit(); toast('환전을 기록했습니다. 아래 주문을 확인하세요'); } });
+  };
+}
+
+function renderWithdraw() {
+  var el = $('#wdFlow');
+  if (!D.state) { el.innerHTML = ''; return; }
+  var pos = C.positions(D.ledger);
+  var hold = pos.holds.length ? pos.holds[pos.holds.length - 1] : null;
+  if (!$('#wdFx').dataset.init && D.state.fx && D.state.fx.usdkrw) {
+    $('#wdFx').placeholder = '참고 ' + fmt.n(D.state.fx.usdkrw, 2);
+    $('#wdFx').dataset.init = '1';
+  }
+  $('#wdInputs').hidden = !!hold;
+  if (hold) {
+    var plan = null, err = null;
+    try { plan = C.planOrders({ pos: pos, prices: pricesLast(), stage: D.state.stage, settings: orderOpts(), mode: 'withdraw', withdrawUsd: hold.usd }); } catch (e) { err = e.message; }
+    var enough = pos.cash + 0.5 >= hold.usd;
+    el.innerHTML = '<p style="margin:0"><b>출금 준비 중 ' + fmt.usd(hold.usd) + '</b>' + (hold.krw ? ' <span class="small mute">(' + fmt.krw(hold.krw) + ', 환율 ' + fmt.n(hold.fx, 2) + ')</span>' : '') + '</p>' +
+      '<div id="wdPlan"></div>' + (err ? '<p class="neg small">' + esc(err) + '</p>' : '') +
+      '<p class="small">' + (enough ? '예수금 ' + fmt.usd(pos.cash) + '로 충분합니다. 환전해서 출금한 뒤 기록하세요.' : '예수금 ' + fmt.usd(pos.cash) + '. 매도 체결을 기록하면 출금 완료 버튼이 켜집니다.') + '</p>' +
+      '<div class="row"><button class="btn sm pri" id="wdDone"' + (enough ? '' : ' disabled') + '>출금 완료로 기록</button><button class="btn sm" id="wdCancel">출금 취소</button></div>';
+    if (plan && !plan.empty) renderPlan(plan, $('#wdPlan'));
+    $('#wdDone').onclick = function () {
+      var body = '<div class="grid2"><div><label class="f">날짜 (미국 거래일)</label><input class="in" type="date" name="date" value="' + esc(usSessionDate()) + '"></div>' +
+        '<div><label class="f">출금한 달러</label><input class="in num" name="usd" inputmode="decimal" value="' + esc(hold.usd) + '"></div>' +
+        '<div><label class="f">받은 원화</label><input class="in num" name="krw" inputmode="numeric" value="' + esc(hold.krw || '') + '"></div>' +
+        '<div><label class="f">환율</label><input class="in num" name="fx" inputmode="decimal" value="' + esc(hold.fx || '') + '"></div></div>' +
+        '<p class="tiny mute">실제 환전 결과로 고쳐 주세요. 원금에서 빠지는 금액은 받은 원화 기준입니다.</p>';
+      openDialog('출금 완료 기록', body, [{ text: '취소' }, { text: '저장', cls: 'pri', onClick: function () {
+        var f = readForm($('#dlgBody'));
+        var usd = parseNum(f.usd), krw = parseNum(f.krw), fx = parseNum(f.fx);
+        if (!(usd > 0)) { toast('출금한 달러를 넣어 주세요'); return false; }
+        mutate(function (led) {
+          led.entries = led.entries.filter(function (x) { return x.id !== hold.id; });
+          addEntry(led, { type: 'withdraw', date: f.date, usd: usd, krw: krw > 0 ? krw : null, fx: fx > 0 ? fx : null });
+        }, 'withdraw ' + usd);
+      } }]);
+    };
+    $('#wdCancel').onclick = function () {
+      confirmBox('출금 취소', '출금 준비를 취소합니다. 이미 판 종목이 있으면 남은 예수금은 다시 모자란 종목부터 채우는 주문으로 안내됩니다.', '취소하기', function () {
+        mutate(function (led) { led.entries = led.entries.filter(function (x) { return x.id !== hold.id; }); }, 'cancel withdrawal');
+      });
+    };
+    return;
+  }
+  var krw = parseNum($('#wdKrw').value);
+  var fx = parseNum($('#wdFx').value);
+  if (!(krw > 0) || !(fx > 0)) { el.innerHTML = ''; return; }
+  var usd = Math.ceil(krw / fx * 100) / 100;
+  var plan2 = null, err2 = null;
+  try { plan2 = C.planOrders({ pos: pos, prices: pricesLast(), stage: D.state.stage, settings: orderOpts(), mode: 'withdraw', withdrawUsd: usd }); } catch (e) { err2 = e.message; }
+  el.innerHTML = '<div class="big num" style="margin-top:8px">' + fmt.krw(krw) + ' ← ' + fmt.usd(usd) + '</div>' +
+    '<div class="small mute">필요한 달러 (환율 ' + fmt.n(fx, 2) + ')</div><div id="wdPrev"></div>' + (err2 ? '<p class="neg small">' + esc(err2) + '</p>' : '') +
+    (plan2 && plan2.empty ? '<p class="small">예수금으로 충분해서 팔 종목이 없습니다.</p>' : '') +
+    '<div class="row" style="margin-top:6px"><button class="btn sm pri" id="wdStart">출금 준비 시작</button></div>' +
+    '<p class="tiny mute">시작하면 이 금액만큼 예수금을 묶어 두고, 남는 예수금 투자 안내에서 뺍니다.</p>';
+  if (plan2 && !plan2.empty) renderPlan(plan2, $('#wdPrev'), { readonly: true });
+  $('#wdStart').onclick = function () {
+    mutate(function (led) { addEntry(led, { type: 'hold', date: usSessionDate(), usd: usd, krw: krw, fx: fx, note: '출금 준비' }); }, 'hold for withdrawal ' + usd)
+      .then(function (ok) { if (ok) { $('#wdKrw').value = ''; $('#wdFx').value = ''; } });
   };
 }
 
@@ -697,7 +758,7 @@ function fillAllDialog(list, stepKey) {
 }
 
 // ------------------------------------------------------------------ records
-var TYPE_KO = { deposit: '입금', withdraw: '출금', trade: '매매', cash: '현금', rebalance: '리밸런싱 완료' };
+var TYPE_KO = { deposit: '입금', withdraw: '출금', trade: '매매', cash: '현금', rebalance: '리밸런싱 완료', hold: '출금 준비' };
 var CASH_KO = { dividend: '배당', fee: '수수료', interest: '이자', adjust: '예수금 맞춤', other: '기타' };
 function renderRecords() {
   var list = C.sortEntries(D.ledger.entries).reverse();
@@ -712,8 +773,9 @@ function renderRecords() {
     else if (e.type === 'trade') { t = e.ticker + ' ' + (e.side === 'buy' ? '매수' : '매도') + ' ' + fmt.sh(e.shares) + '주'; d = '@ ' + fmt.usd(e.price) + (e.fee ? ', 수수료 ' + fmt.usd(e.fee) : ''); amt = (e.side === 'buy' ? '-' : '+') + fmt.usd(e.shares * e.price); }
     else if (e.type === 'cash') { t = CASH_KO[e.kind] || '현금'; d = e.note || ''; amt = (e.usd > 0 ? '+' : '') + fmt.usd(e.usd); }
     else if (e.type === 'rebalance') { t = '리밸런싱 완료 ' + (e.stage || ''); d = e.reason === 'auto' ? '자동 기록' : e.reason === 'manual' ? '직접 완료 처리' : ''; }
+    else if (e.type === 'hold') { t = '출금 준비 (예수금 묶어 둠)'; d = e.krw ? fmt.krw(e.krw) + ', 환율 ' + fmt.n(e.fx, 2) : ''; amt = fmt.usd(e.usd); }
     html += '<div class="ent"><div><div class="t">' + esc(t) + '</div><div class="d num">' + esc(d) + '</div></div><div class="amt num">' + esc(amt) + '</div>' +
-      '<div class="acts"><button class="btn sm" data-edit="' + esc(e.id) + '">고치기</button><button class="btn sm" data-del="' + esc(e.id) + '">삭제</button></div></div>';
+      '<div class="acts">' + (e.type === 'hold' ? '' : '<button class="btn sm" data-edit="' + esc(e.id) + '">고치기</button>') + '<button class="btn sm" data-del="' + esc(e.id) + '">삭제</button></div></div>';
   });
   $('#records').innerHTML = html || '<p class="mute">기록이 없습니다.</p>';
   $$('[data-del]').forEach(function (b) {
@@ -1199,6 +1261,15 @@ function init() {
   $('#btnSettings').onclick = function () { show(current === 'settings' ? 'today' : 'settings'); };
   $('#btnRefresh').onclick = function () { D.compare = null; clearBanners(); load().then(function () { toast('새로 불러왔습니다'); }); };
   $$('[data-add]').forEach(function (b) { b.onclick = function () { entryDialog(b.dataset.add); }; });
+  ['#wdKrw', '#wdFx'].forEach(function (s) {
+    $(s).addEventListener('input', function () {
+      if (s === '#wdKrw') {
+        var v = parseNum($(s).value);
+        if (isNum(v)) $(s).value = Math.floor(v).toLocaleString('ko-KR');
+      }
+      renderWithdraw();
+    });
+  });
   ['#depKrw', '#depFx'].forEach(function (s) {
     $(s).addEventListener('input', function () {
       if (s === '#depKrw') {

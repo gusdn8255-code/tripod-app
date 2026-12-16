@@ -174,7 +174,7 @@ ul.wi li b{flex:none;min-width:84px;text-align:right}
 </style>
 <div class="view" id="v-orders">
   <section class="card"><h2>입금하고 사기</h2>
-    <p class="small mute" style="margin:0 0 8px">입금 금액과 실제 환전 환율을 넣으면 환전, 매수 순서대로 안내합니다. 매수 비율은 현재 판정 비율입니다.</p>
+    <p class="small mute" style="margin:0 0 8px">입금 금액과 실제 환전 환율을 넣으면 환전, 매수 순서대로 안내합니다. 새 돈은 목표 비중보다 모자란 종목부터 채웁니다.</p>
     <div class="grid2">
       <div><label class="f" for="depKrw">입금 원화</label><input class="in num" id="depKrw" inputmode="numeric" placeholder="예: 2,000,000"></div>
       <div><label class="f" for="depFx">환전 환율 (원/달러)</label><input class="in num" id="depFx" inputmode="decimal" placeholder="예: 1,465.20"></div>
@@ -182,6 +182,14 @@ ul.wi li b{flex:none;min-width:84px;text-align:right}
     <div id="depFlow"></div>
   </section>
   <section class="card" id="planCard"><h2>지금 할 주문</h2><div id="plan"></div></section>
+  <section class="card"><h2>출금하고 팔기</h2>
+    <p class="small mute" style="margin:0 0 8px">뺄 금액을 넣으면 목표 비중보다 많은 종목부터 팔아서 마련합니다. 예수금으로 충분하면 팔지 않습니다.</p>
+    <div class="grid2" id="wdInputs">
+      <div><label class="f" for="wdKrw">출금할 원화</label><input class="in num" id="wdKrw" inputmode="numeric" placeholder="예: 3,000,000"></div>
+      <div><label class="f" for="wdFx">예상 환율 (원/달러)</label><input class="in num" id="wdFx" inputmode="decimal"></div>
+    </div>
+    <div id="wdFlow"></div>
+  </section>
   <section class="card"><h2>보유 현황과 목표<small id="holdAsOf"></small></h2><div class="scroll"><table class="num" id="holdTbl"></table></div></section>
   <section class="card"><h2>주문 방법</h2><div class="small" id="howto"></div></section>
 </div>

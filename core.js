@@ -66,7 +66,7 @@
 
   // ------------------------------------------------------------------ ledger
   function sortEntries(entries) {
-    var order = { deposit: 0, withdraw: 1, trade: 2, cash: 3, rebalance: 4 };
+    var order = { deposit: 0, withdraw: 1, trade: 2, cash: 3, rebalance: 4, hold: 5 };
     return (entries || []).slice().sort(function (a, b) {
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
       var oa = order[a.type] === undefined ? 9 : order[a.type];
@@ -80,7 +80,7 @@
   function positions(ledger, asOf) {
     var p = {
       shares: {}, cost: {}, cash: 0, principalUsd: 0, principalKrw: 0,
-      firstDate: null, lastRebalance: null, realized: 0, fees: 0, income: 0, count: 0
+      firstDate: null, lastRebalance: null, realized: 0, fees: 0, income: 0, count: 0, held: 0, holds: []
     };
     var list = sortEntries(ledger && ledger.entries);
     for (var i = 0; i < list.length; i++) {
@@ -119,9 +119,13 @@
         p.income += +e.usd;
       } else if (e.type === 'rebalance') {
         p.lastRebalance = { date: e.date, stage: e.stage, reason: e.reason || '' };
+      } else if (e.type === 'hold') {
+        p.held += +e.usd;
+        p.holds.push(e);
       }
     }
     p.cash = round2(p.cash);
+    p.held = round2(p.held);
     return p;
   }
 
@@ -154,7 +158,8 @@
     var has = false;
     for (var t in pos.shares) if (pos.shares[t] > EPS) has = true;
     var lr = pos.lastRebalance;
-    if (!has && pos.cash < o.minInvestUsd) return { mode: 'empty', stage: stage };
+    var avail = pos.cash - (pos.held || 0);
+    if (!has && avail < o.minInvestUsd) return { mode: 'empty', stage: stage };
     if (!has) return { mode: 'initial', stage: stage, reason: '첫 매수' };
     if (!lr) return { mode: 'rebalance', stage: stage, reason: '보유 비중을 ' + stage + ' 기준으로 맞추는 중' };
     if (lr.stage !== stage) {
@@ -166,14 +171,52 @@
     }
     var px = state.pricesLast || {};
     var mp = minPrice(weights, px);
-    var V = pos.cash;
+    var V = avail;
     for (t in pos.shares) if (pos.shares[t] > EPS) { try { V += pos.shares[t] * priceOf(px, t); } catch (e) { /* no price */ } }
-    if (pos.cash >= Math.max(o.minInvestUsd, mp, o.idleCashPct * V)) return { mode: 'invest', stage: stage, reason: '예수금 투자' };
+    if (avail >= Math.max(o.minInvestUsd, mp, o.idleCashPct * V)) return { mode: 'invest', stage: stage, reason: '예수금으로 모자란 종목 채우기' };
     return { mode: 'none', stage: stage };
   }
 
+  // ------------------------------------------------------------------ cash-flow rebalancing
+  /* New money goes to whatever is furthest below target: find X so that
+   * sum over target tickers of max(0, w*X - current) equals the cash, then buy up to w*X.
+   * Nothing is sold. Returns the dollar amount to buy per ticker. */
+  function fillBuy(cur, weights, cash) {
+    var ts = Object.keys(weights).filter(function (t) { return weights[t] > 0; });
+    var out = {};
+    if (!(cash > 0) || !ts.length) return out;
+    var f = function (X) { return ts.reduce(function (a, t) { return a + Math.max(0, weights[t] * X - (cur[t] || 0)); }, 0); };
+    var lo = 0, hi = cash + ts.reduce(function (a, t) { return a + (cur[t] || 0); }, 0);
+    for (var k = 0; k < 60 && f(hi) < cash; k++) hi *= 2;
+    for (var i = 0; i < 100; i++) { var mid = (lo + hi) / 2; if (f(mid) < cash) lo = mid; else hi = mid; }
+    ts.forEach(function (t) { out[t] = Math.max(0, weights[t] * hi - (cur[t] || 0)); });
+    return out;
+  }
+
+  /* Cash for a withdrawal comes from whatever is furthest above target (holdings outside
+   * the target first): find X so that sum of max(0, current - w*X) equals the amount. */
+  function fillSell(cur, weights, need) {
+    var ts = Object.keys(cur).filter(function (t) { return cur[t] > 0; });
+    var out = {};
+    if (!(need > 0) || !ts.length) return out;
+    var total = ts.reduce(function (a, t) { return a + cur[t]; }, 0);
+    if (need >= total - 1e-9) { ts.forEach(function (t) { out[t] = cur[t]; }); return out; }
+    var outside = ts.filter(function (t) { return !(weights[t] > 0); });
+    var outVal = outside.reduce(function (a, t) { return a + cur[t]; }, 0);
+    if (need <= outVal) { outside.forEach(function (t) { out[t] = cur[t] * need / outVal; }); return out; }
+    var g = function (X) { return ts.reduce(function (a, t) { return a + Math.max(0, cur[t] - (weights[t] || 0) * X); }, 0); };
+    var lo = 0, hi = 0;
+    ts.forEach(function (t) { if (weights[t] > 0) hi = Math.max(hi, cur[t] / weights[t]); });
+    for (var i = 0; i < 100; i++) { var mid = (lo + hi) / 2; if (g(mid) > need) lo = mid; else hi = mid; }
+    ts.forEach(function (t) { out[t] = Math.max(0, cur[t] - (weights[t] || 0) * hi); });
+    return out;
+  }
+
   // ------------------------------------------------------------------ order plan
-  /* input: { pos, prices: {T: close}, stage, settings, mode: 'rebalance'|'initial'|'invest', extraCash }
+  /* input: { pos, prices: {T: close}, stage, settings, mode, extraCash, withdrawUsd }
+   *   mode 'rebalance' | 'initial': everything to the target weights (stage change, semiannual)
+   *   mode 'invest': new or idle cash fills the tickers below target first, no selling
+   *   mode 'withdraw': raise withdrawUsd by selling the tickers above target first, no buying
    * returns { mode, V, cash, rows[], steps: {pre, close, post}, funds, notes[] }
    */
   function planOrders(input) {
@@ -182,7 +225,8 @@
     var prices = input.prices;
     var weights = TIERS[o.tier][input.stage];
     var mode = input.mode === 'initial' ? 'rebalance' : input.mode;
-    var cash0 = round2(pos.cash + (+input.extraCash || 0));
+    var held = mode === 'withdraw' ? 0 : (pos.held || 0);
+    var cash0 = round2(pos.cash - held + (+input.extraCash || 0));
     var tickers = [];
     var t;
     for (t in weights) tickers.push(t);
@@ -196,10 +240,23 @@
       V += cur[t];
     });
     var tgt = {};
+    var fb = mode === 'invest' ? fillBuy(cur, weights, Math.max(cash0, 0)) : null;
+    var need0 = mode === 'withdraw' ? Math.max(0, (+input.withdrawUsd || 0) - cash0) : 0;
+    var fs = mode === 'withdraw' ? fillSell(cur, weights, need0) : null;
     tickers.forEach(function (t) {
       var w = weights[t] || 0;
-      tgt[t] = mode === 'invest' ? cur[t] + w * Math.max(cash0, 0) : w * V;
+      if (mode === 'invest') tgt[t] = cur[t] + (fb[t] || 0);
+      else if (mode === 'withdraw') tgt[t] = cur[t] - (fs[t] || 0);
+      else tgt[t] = w * V;
     });
+    var sells = mode === 'rebalance' || mode === 'withdraw';
+    // shares to sell: nearest when rebalancing, rounded up when the cash must be raised
+    var sellN = function (t) {
+      if (mode === 'rebalance' && (weights[t] || 0) <= 0) return shares[t];
+      var x = (cur[t] - tgt[t]) / p[t];
+      return Math.min(shares[t], mode === 'withdraw' ? Math.ceil(x - 1e-9) : Math.round(x));
+    };
+    var minGap = function (t) { return mode === 'withdraw' ? 0.005 : p[t] * 0.5; };
 
     var pre = [], close = [], post = [], notes = [];
     var fee = o.feeRate || 0;
@@ -210,9 +267,9 @@
     tickers.forEach(function (t) {
       if (!CASHLIKE[t]) return;
       sgovLeft[t] = shares[t];
-      if (mode !== 'rebalance') return;
-      if (tgt[t] < cur[t] - p[t] * 0.5) {
-        var n = (weights[t] || 0) <= 0 ? shares[t] : Math.min(shares[t], Math.round((cur[t] - tgt[t]) / p[t]));
+      if (!sells) return;
+      if (tgt[t] < cur[t] - minGap(t)) {
+        var n = sellN(t);
         if (n > 0) {
           pre.push({ ticker: t, side: 'sell', shares: n, type: 'LIMIT', limit: floorCents(p[t] * (1 - o.sgovSellBuffer)), price: p[t], est: round2(n * p[t]) });
           funds += n * p[t] * (1 - 0.001) * (1 - fee);
@@ -224,9 +281,9 @@
     // 2) risky assets over target: sell at the close
     var sellProceeds = 0;
     tickers.forEach(function (t) {
-      if (CASHLIKE[t] || mode !== 'rebalance') return;
-      if (tgt[t] < cur[t] - p[t] * 0.5) {
-        var n = (weights[t] || 0) <= 0 ? shares[t] : Math.min(shares[t], Math.round((cur[t] - tgt[t]) / p[t]));
+      if (CASHLIKE[t] || !sells) return;
+      if (tgt[t] < cur[t] - minGap(t)) {
+        var n = sellN(t);
         if (n > 0) {
           var od = { ticker: t, side: 'sell', shares: n, price: p[t], est: round2(n * p[t]) };
           if (o.sellType === 'LOC') { od.type = 'LOC'; od.limit = floorCents(p[t] * (1 - o.sellBuffer)); }
@@ -240,7 +297,7 @@
     // 3) risky assets under target: LOC buys at the close, sized so the limit price fits the cash
     var want = {}, lim = {}, need = 0;
     tickers.forEach(function (t) {
-      if (CASHLIKE[t]) return;
+      if (CASHLIKE[t] || mode === 'withdraw') return;
       var d = tgt[t] - cur[t];
       if (d <= p[t] * 0.5) return;
       var lev = LEVERAGE[t] || 1;
@@ -305,8 +362,8 @@
     for (t in weights) if (CASHLIKE[t] && weights[t] > 0) sgovT = t;
     var deferred = {};
     keys.forEach(function (t) { if ((buy[t] || 0) < want[t]) deferred[t] = want[t] - (buy[t] || 0); });
-    if (Object.keys(deferred).length && sellProceeds > 0) {
-      // buys that need today's sale proceeds: next session close
+    if (Object.keys(deferred).length) {
+      // buys that did not fit today's cash (or need today's sale proceeds): next session close
       Object.keys(deferred).forEach(function (t) {
         var c = lim[t] * (1 + fee);
         var n = Math.min(deferred[t], Math.floor(Math.max(cashAfter, 0) / c));
@@ -316,10 +373,13 @@
         }
       });
     }
-    if (sgovT) {
+    if (mode === 'withdraw') {
+      notes.push('매도 대금이 출금 가능해지면 환전해서 출금하고, 출금 완료로 기록하세요. 종가에 따라 금액이 조금 달라질 수 있습니다.');
+    } else if (sgovT) {
       var ps = p[sgovT] || priceOf(prices, sgovT);
       var lp = ceilCents(ps * (1 + o.sgovBuyBuffer));
-      var cap = mode === 'rebalance' ? Math.max(tgt[sgovT] - sgovLeft[sgovT] * ps, 0) + ps : Infinity;
+      var base = Math.max(tgt[sgovT] - sgovLeft[sgovT] * ps, 0);
+      var cap = base > 0 ? base + ps * 0.5 : 0;
       var spend = Math.min(Math.max(cashAfter, 0), cap);
       var n2 = Math.floor(spend / (lp * (1 + fee)) + 1e-9);
       if (n2 > 0) {
@@ -340,7 +400,7 @@
     return {
       mode: input.mode, stage: input.stage, tier: o.tier, V: round2(V), cash: cash0,
       rows: rows, steps: { pre: pre, close: close, post: post },
-      funds: { cash: cash0, atClose: round2(funds), reserve: round2(close.reduce(function (a, od) { return a + (od.reserve || 0); }, 0)), afterClose: round2(cashAfter) },
+      funds: { cash: cash0, held: held, atClose: round2(funds), reserve: round2(close.reduce(function (a, od) { return a + (od.reserve || 0); }, 0)), afterClose: round2(cashAfter), need: round2(need0) },
       notes: notes, empty: all.length === 0
     };
   }
@@ -475,7 +535,7 @@
   return {
     STAGES: STAGES, TIERS: TIERS, CASHLIKE: CASHLIKE, LEVERAGE: LEVERAGE, DEFAULTS: DEFAULTS,
     opts: opts, sortEntries: sortEntries, positions: positions, holdingsValue: holdingsValue,
-    pendingAction: pendingAction, planOrders: planOrders,
+    pendingAction: pendingAction, planOrders: planOrders, fillBuy: fillBuy, fillSell: fillSell,
     equityCurve: equityCurve, twrIndex: twrIndex, metrics: metrics, windowFrom: windowFrom,
     performance: performance, ceilCents: ceilCents, floorCents: floorCents, round2: round2, uid: uid
   };
