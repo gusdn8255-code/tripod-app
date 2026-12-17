@@ -3,6 +3,7 @@
 (function () {
 'use strict';
 var C = window.TripodCore;
+var UI = window.TripodUI;
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 var WEEK = ['일', '월', '화', '수', '목', '금', '토'];
@@ -199,13 +200,25 @@ function loadRepoFiles() {
     });
 }
 
+// Status feedback: the refresh icon turns while loading and finishes its turn before stopping.
+function spin(on) {
+  var b = $('#btnRefresh');
+  if (on) { b.classList.add('spin'); b.setAttribute('aria-busy', 'true'); return; }
+  b.removeAttribute('aria-busy');
+  if (UI.reduced() || !b.classList.contains('spin')) { b.classList.remove('spin'); return; }
+  var svg = b.querySelector('svg');
+  var done = function () { b.classList.remove('spin'); svg.removeEventListener('animationiteration', done); };
+  svg.addEventListener('animationiteration', done);
+  setTimeout(done, 1000);
+}
 function load(quiet) {
   if (!quiet) $('#meta').textContent = '불러오는 중';
+  spin(true);
   var p = demo ? loadDemo() : loadRepo();
   return p.then(renderAll).then(maybeSelfHeal).catch(function (e) {
     banner('err', '불러오기 실패: ' + e.message, '설정', function () { show('settings'); });
     renderAll();
-  });
+  }).then(function () { spin(false); });
 }
 
 // ------------------------------------------------------------------ ledger writes
@@ -265,14 +278,45 @@ function addEntry(led, e) {
 }
 
 // ------------------------------------------------------------------ ui helpers
-var toastTimer = null;
-function toast(t) {
-  var el = $('.toast');
-  if (!el) { el = document.createElement('div'); el.className = 'toast'; document.body.appendChild(el); }
-  el.textContent = t;
-  el.hidden = false;
+/* Feedback comes in kinds: completion (ok), error (err) and status (info). An error raised
+ * while a sheet is open is shown inline in the sheet, next to what needs fixing. The toast
+ * is a popover so it also shows above an open sheet. */
+var TOAST_ICON = {
+  ok: '<svg viewBox="0 0 24 24"><path d="M6.5 12.5l3.5 3.5 7.5-8"/></svg>',
+  err: '<svg viewBox="0 0 24 24"><path d="M12 7v6"/><path d="M12 16.8h.01"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><path d="M12 11v5.5"/><path d="M12 7.6h.01"/></svg>'
+};
+function toastKind(t) {
+  if (/실패|막혀|아닙니다|없습니다|확인해 주세요|넣어 주세요|먼저/.test(t)) return 'err';
+  if (/했습니다|됐습니다|바꿨습니다|고쳤습니다|불러왔습니다|같습니다/.test(t)) return 'ok';
+  return 'info';
+}
+var toastTimer = null, toastOff = null;
+function toast(t, kind) {
+  kind = kind || toastKind(t);
+  if (kind === 'err' && sheet && sheet.isOpen()) { sheet.msg(t, 'err'); return; }
+  var el = $('#toast');
+  var pop = typeof el.showPopover === 'function';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(function () { el.hidden = true; }, 3200);
+  clearTimeout(toastOff);
+  el.className = 'toast ' + kind + (pop ? '' : ' nopop');
+  $('.ti', el).innerHTML = TOAST_ICON[kind] || TOAST_ICON.info;
+  $('.tt', el).textContent = t;
+  if (pop) {
+    try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); } catch (e) { el.classList.add('nopop'); }
+  }
+  void el.offsetWidth; // start from the resting state so the capsule materializes each time
+  el.classList.add('shown');
+  if (kind !== 'info') UI.haptic(kind);
+  toastTimer = setTimeout(hideToast, kind === 'err' ? 4200 : 3000);
+}
+function hideToast() {
+  var el = $('#toast');
+  el.classList.remove('shown');
+  toastOff = setTimeout(function () {
+    try { if (el.matches(':popover-open')) el.hidePopover(); } catch (e) { /* no popover support */ }
+    el.classList.remove('nopop');
+  }, 280);
 }
 function banner(kind, text, btnText, onBtn) {
   var wrap = $('#banner');
@@ -292,9 +336,8 @@ function banner(kind, text, btnText, onBtn) {
 }
 function clearBanners() { $('#banner').innerHTML = ''; }
 
-var dlgResolve = null;
+var sheet = null;
 function openDialog(title, bodyHtml, buttons, onOpen) {
-  var dlg = $('#dlg');
   $('#dlgTitle').textContent = title;
   $('#dlgBody').innerHTML = bodyHtml;
   var foot = $('#dlgFoot');
@@ -305,26 +348,66 @@ function openDialog(title, bodyHtml, buttons, onOpen) {
     el.className = 'btn' + (b.cls ? ' ' + b.cls : '');
     el.textContent = b.text;
     el.onclick = function () {
+      if (!sheet.isOpen()) return;
       var r = b.onClick ? b.onClick() : true;
-      if (r !== false) dlg.close();
+      if (r !== false) sheet.close();
     };
     foot.appendChild(el);
   });
   if (onOpen) onOpen($('#dlgBody'));
-  if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+  labelReturnKeys();
+  sheet.open();
+}
+// Return on the keyboard moves to the next field, and on the last one presses the main button.
+function sheetFields() {
+  return $$('input,select,textarea', $('#dlgBody')).filter(function (x) { return !x.disabled && x.type !== 'hidden' && x.offsetParent !== null; });
+}
+function labelReturnKeys() {
+  var f = sheetFields().filter(function (x) { return x.tagName === 'INPUT'; });
+  f.forEach(function (x, i) { x.setAttribute('enterkeyhint', i === f.length - 1 ? 'done' : 'next'); });
+}
+function sheetReturn(from) {
+  var fields = sheetFields();
+  var i = fields.indexOf(from);
+  if (i >= 0 && i < fields.length - 1) { fields[i + 1].focus(); return; }
+  var main = $('#dlgFoot .pri') || $('#dlgFoot .acc');
+  if (main) main.click();
+}
+function bindSheetForm() {
+  $('#dlgForm').addEventListener('submit', function (e) { e.preventDefault(); sheetReturn(document.activeElement); });
+  $('#dlgBody').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT') return;
+    e.preventDefault();
+    sheetReturn(e.target);
+  });
 }
 function confirmBox(title, text, okText, onOk) {
   openDialog(title, '<p>' + esc(text) + '</p>', [{ text: '취소' }, { text: okText || '확인', cls: 'acc', onClick: onOk }]);
 }
 
-var current = 'today';
-function show(v) {
+/* Wayfinding: each screen carries a large title that tucks into the header as you scroll.
+ * Tabs keep their own scroll position, the way iOS tab bars do, and tapping the current
+ * tab again returns to its top. */
+var TABS = ['today', 'orders', 'records', 'perf', 'compare'];
+var TITLES = { today: '오늘', orders: '주문', records: '기록', perf: '성과', compare: '비교', settings: '설정' };
+var current = 'today', lastTab = 'today', tabs = null, headerSync = function () {};
+var scrollMem = {};
+function show(v, opt) {
+  opt = opt || {};
+  if (v !== current) scrollMem[current] = window.scrollY;
   current = v;
+  if (TABS.indexOf(v) >= 0) lastTab = v;
   $$('.view').forEach(function (el) { el.classList.toggle('on', el.id === 'v-' + v); });
-  $$('nav.tabs button').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.v === v)); });
+  $$('nav.tabs [role=tab]').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.v === v)); });
+  if (tabs && opt.from !== 'scrub') tabs.select(TABS.indexOf(v));
+  $('#btnSettings').setAttribute('aria-pressed', String(v === 'settings'));
+  $('#ltTitle').textContent = TITLES[v] || '';
+  $('#hTitle').textContent = TITLES[v] || '';
+  document.title = (TITLES[v] || '') + ' - TRIPOD 2.0';
   if (v === 'compare') ensureCompare();
   if (v === 'settings') renderSettings();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, opt.restore ? (scrollMem[v] || 0) : 0);
+  headerSync();
   if (location.hash.replace('#', '') !== v && v !== 'today' && location.hash !== '#demo') history.replaceState(null, '', '#' + v);
   else if (v === 'today' && location.hash && location.hash !== '#demo') history.replaceState(null, '', location.pathname);
 }
@@ -1164,16 +1247,50 @@ function ensureCompare() {
   $('#cmpChart').innerHTML = '<p class="mute">비교 데이터를 불러오는 중</p>';
   loadCompare().then(renderCompare, function (e) { $('#cmpChart').innerHTML = '<p class="err">불러오기 실패: ' + esc(e.message) + '</p>'; });
 }
+// Period picker: built once per preset list, then only the pill travels to the new choice.
+var cmpPill = null, cmpSig = '';
+function periodPicker(presets) {
+  var row = $('#cmpPeriods');
+  var sig = presets.map(function (p) { return p.key + ':' + p.label; }).join('|');
+  var fresh = sig !== cmpSig || !row.querySelector('.trk');
+  if (fresh) {
+    cmpSig = sig;
+    row.innerHTML = '<div class="trk"><span class="thumb" aria-hidden="true"></span>' + presets.map(function (p) {
+      return '<button role="tab" aria-selected="false" data-p="' + p.key + '">' + esc(p.label) + '</button>';
+    }).join('') + '</div>';
+    cmpPill = new UI.Pill($('.trk', row), $('.thumb', row));
+    $$('[data-p]', row).forEach(function (b) {
+      b.onclick = function () { if (cmpState.preset !== b.dataset.p) { cmpState.preset = b.dataset.p; renderCompare(); } };
+    });
+  }
+  var sel = null;
+  $$('[data-p]', row).forEach(function (b) {
+    var on = b.dataset.p === cmpState.preset;
+    b.setAttribute('aria-selected', String(on));
+    if (on) sel = b;
+  });
+  if (!sel) sel = row.querySelector('[data-p]');
+  cmpPill.to(sel, fresh);
+  // Keep the choice in view when the row is wider than the card.
+  if (sel && row.scrollWidth > row.clientWidth) {
+    var l = sel.offsetLeft + sel.parentNode.offsetLeft, r = l + sel.offsetWidth;
+    if (l < row.scrollLeft + 24 || r > row.scrollLeft + row.clientWidth - 24) {
+      row.scrollTo({ left: l - (row.clientWidth - sel.offsetWidth) / 2, behavior: fresh || UI.reduced() ? 'auto' : 'smooth' });
+    }
+  }
+}
+function placePeriodPill() {
+  var sel = $('#cmpPeriods [aria-selected=true]');
+  if (cmpPill && sel && sel.offsetWidth) cmpPill.to(sel, true);
+}
+
 function renderCompare() {
   var c = D.compare;
   if (!c) return;
   var presets = c.presets.slice();
   var first = C.positions(D.ledger).firstDate;
   if (first) presets.splice(presets.length - 1, 0, { key: 'mine', label: '내 시작일 이후', base: first });
-  $('#cmpPeriods').innerHTML = presets.map(function (p) {
-    return '<button class="chip" aria-pressed="' + (p.key === cmpState.preset) + '" data-p="' + p.key + '">' + esc(p.label) + '</button>';
-  }).join('');
-  $$('#cmpPeriods [data-p]').forEach(function (b) { b.onclick = function () { cmpState.preset = b.dataset.p; renderCompare(); }; });
+  periodPicker(presets);
   $('#cmpSeries').innerHTML = Object.keys(CMP).map(function (k) {
     return '<button class="chip" aria-pressed="' + !!cmpState.on[k] + '" data-s="' + k + '"><span class="key" style="background:' + CMP[k].color + '"></span>' + esc(CMP[k].name) + '</button>';
   }).join('');
@@ -1521,9 +1638,37 @@ function renderAll() {
   if (current === 'settings') renderSettings();
 }
 
+// Header: a soft material edge appears only when content scrolls under it, and the large
+// title hands over to the compact title once it has slid beneath the bar.
+function bindHeader() {
+  var hdr = $('#top'), lt = $('#ltTitle'), queued = false;
+  function sync() {
+    queued = false;
+    hdr.classList.toggle('edge', window.scrollY > 2);
+    hdr.classList.toggle('compact', lt.getBoundingClientRect().bottom < hdr.getBoundingClientRect().bottom + 2);
+  }
+  window.addEventListener('scroll', function () { if (!queued) { queued = true; requestAnimationFrame(sync); } }, { passive: true });
+  window.addEventListener('resize', sync);
+  sync();
+  return sync;
+}
+
 function init() {
-  $$('nav.tabs button').forEach(function (b) { b.onclick = function () { show(b.dataset.v); }; });
-  $('#btnSettings').onclick = function () { show(current === 'settings' ? 'today' : 'settings'); };
+  // iOS only applies :active (press feedback) when a touch listener exists.
+  document.addEventListener('touchstart', function () {}, { passive: true });
+  sheet = new UI.Sheet($('#dlg'), { dirtyHint: '입력한 내용이 있습니다. 저장하거나 취소를 눌러 닫아 주세요.' });
+  bindSheetForm();
+  tabs = new UI.TabBar($('nav.tabs .bar'), {
+    onSelect: function (i, how) { show(TABS[i], { restore: true, from: how }); },
+    onReselect: function () { if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: UI.reduced() ? 'auto' : 'smooth' }); }
+  });
+  tabs.select(0, { instant: true });
+  headerSync = bindHeader();
+  window.addEventListener('resize', placePeriodPill);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placePeriodPill(); if (current !== 'settings') tabs.select(TABS.indexOf(current), { instant: true }); });
+  $('#btnSettings').onclick = function () {
+    if (current === 'settings') show(lastTab, { restore: true }); else show('settings');
+  };
   $('#btnRefresh').onclick = function () { D.compare = null; comparePromise = null; clearBanners(); load().then(function () { toast('새로 불러왔습니다'); }); };
   $$('[data-add]').forEach(function (b) { b.onclick = function () { entryDialog(b.dataset.add); }; });
   ['#wdKrw', '#wdFx'].forEach(function (s) {
