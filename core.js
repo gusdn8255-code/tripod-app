@@ -118,7 +118,7 @@
         p.cash += +e.usd;
         p.income += +e.usd;
       } else if (e.type === 'rebalance') {
-        p.lastRebalance = { date: e.date, stage: e.stage, reason: e.reason || '' };
+        p.lastRebalance = { date: e.date, stage: e.stage, reason: e.reason || '', tier: e.tier || null };
       } else if (e.type === 'hold') {
         p.held += +e.usd;
         p.holds.push(e);
@@ -162,6 +162,11 @@
     if (!has && avail < o.minInvestUsd) return { mode: 'empty', stage: stage };
     if (!has) return { mode: 'initial', stage: stage, reason: '첫 매수' };
     if (!lr) return { mode: 'rebalance', stage: stage, reason: '보유 비중을 ' + stage + ' 기준으로 맞추는 중' };
+    // Records written before the tier was saved with them were all Max (the only tier then in use).
+    var lrTier = lr.tier || 'Max';
+    if (lrTier !== o.tier) {
+      return { mode: 'rebalance', stage: stage, from: lr.stage, reason: '운용 방식을 ' + lrTier + '에서 ' + o.tier + '로 바꿔 리밸런싱', tierChange: true };
+    }
     if (lr.stage !== stage) {
       return { mode: 'rebalance', stage: stage, from: lr.stage, reason: lr.stage + ' 기준 보유 → ' + stage + '로 리밸런싱', since: state.since };
     }

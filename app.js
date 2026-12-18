@@ -84,7 +84,11 @@ var store = {
 };
 var CFG_KEY = 'tripod.cfg.v1';
 var cfg = Object.assign({ owner: 'gusdn8255-code', repo: 'tripod', token: '', kakaoKey: '' }, store.get(CFG_KEY, {}));
-var demo = !cfg.token || location.hash === '#demo';
+// 'repo': the owner's GitHub repository (token on this device).
+// 'local': no token. The owner's daily job publishes the market signal and prices (no personal data),
+//          and this person's records and settings stay only on this device.
+// 'demo': fixed sample data.
+var mode = location.hash === '#demo' ? 'demo' : cfg.token ? 'repo' : 'local';
 
 // ------------------------------------------------------------------ GitHub API
 function gh(path, opt) {
@@ -137,6 +141,15 @@ function dispatch(wf, inputs) {
 var D = { state: null, prices: null, compare: null, ledger: { version: 1, entries: [] }, settings: null, kakao: null, loadedAt: null, err: null };
 var DEMO_LEDGER_KEY = 'tripod.demo.ledger.v1';
 var CACHE_KEY = 'tripod.cache.v1';
+var LOCAL_LEDGER_KEY = 'tripod.local.ledger.v1';
+var LOCAL_SETTINGS_KEY = 'tripod.local.settings.v1';
+// Public bundle on the app repository's 'pub' branch, refreshed by the owner's daily job.
+var PUB_BASE = (function () {
+  var m = /^([^.]+)\.github\.io$/.exec(location.hostname);
+  var owner = m ? m[1] : 'gusdn8255-code';
+  var repo = (m && location.pathname.split('/')[1]) || 'tripod-app';
+  return 'https://raw.githubusercontent.com/' + owner + '/' + repo + '/pub/';
+})();
 
 function orderOpts() {
   var o = (D.settings && D.settings.orders) || {};
@@ -153,6 +166,30 @@ function pricesLast() {
   return out;
 }
 
+function pubGet(name) {
+  return fetch(PUB_BASE + name + '?t=' + Math.floor(Date.now() / 60000), { cache: 'no-store' }).then(function (r) {
+    if (r.ok) return r.json();
+    var e = new Error(r.status === 404 ? '판정 데이터가 아직 없습니다' : '판정 데이터를 받지 못했습니다 (' + r.status + ')');
+    e.status = r.status;
+    throw e;
+  });
+}
+function localSettings() {
+  var s = store.get(LOCAL_SETTINGS_KEY, null) || {};
+  return { tier: s.tier || 'Max', orders: s.orders || null };
+}
+function loadLocal() {
+  D.ledger = store.get(LOCAL_LEDGER_KEY, null) || { version: 1, entries: [] };
+  if (!D.ledger.entries) D.ledger.entries = [];
+  D.settings = localSettings();
+  D.kakao = { status: 'local' };
+  return Promise.all([pubGet('state.json'), pubGet('prices.json'), pubGet('history.json').catch(function () { return null; })])
+    .then(function (a) {
+      D.state = a[0]; D.prices = a[1]; D.history = a[2];
+      D.err = null;
+      D.loadedAt = new Date();
+    });
+}
 function loadDemo() {
   return Promise.all(['state', 'prices', 'ledger', 'settings'].map(function (n) {
     return fetch('demo/' + n + '.json', { cache: 'no-store' }).then(function (r) { return r.json(); });
@@ -214,7 +251,7 @@ function spin(on) {
 function load(quiet) {
   if (!quiet) $('#meta').textContent = '불러오는 중';
   spin(true);
-  var p = demo ? loadDemo() : loadRepo();
+  var p = mode === 'repo' ? loadRepo() : mode === 'local' ? loadLocal() : loadDemo();
   return p.then(renderAll).then(maybeSelfHeal).catch(function (e) {
     banner('err', '불러오기 실패: ' + e.message, '설정', function () { show('settings'); });
     renderAll();
@@ -229,11 +266,20 @@ function setSave(t, bad) {
   el.style.color = bad ? 'var(--up)' : '';
 }
 function mutate(fn, message) {
-  if (demo) {
+  if (mode !== 'repo') {
+    var key = mode === 'local' ? LOCAL_LEDGER_KEY : DEMO_LEDGER_KEY;
     fn(D.ledger);
-    store.set(DEMO_LEDGER_KEY, D.ledger);
+    D.ledger.updated_at = new Date().toISOString();
+    store.set(key, D.ledger);
+    var back = store.get(key, null);
     renderAll();
-    toast('샘플 모드라 이 기기에만 저장했습니다');
+    if (!back || !back.entries || back.entries.length !== D.ledger.entries.length) {
+      setSave('이 휴대폰에 저장하지 못했습니다', true);
+      toast('이 휴대폰에 저장하지 못했습니다. 저장 공간이나 개인정보 보호 설정을 확인해 주세요', 'err');
+      return Promise.resolve(false);
+    }
+    if (mode === 'demo') toast('샘플 모드라 이 기기에만 저장했습니다');
+    else { var k0 = kst(new Date()); setSave('이 휴대폰에 저장됨 ' + k0.hh + ':' + k0.mm); }
     return Promise.resolve(true);
   }
   if (saving) { toast('저장 중입니다. 잠시 뒤 다시 눌러 주세요'); return Promise.resolve(false); }
@@ -428,7 +474,7 @@ function openKst(s) {
 }
 function isStale() {
   var st = D.state;
-  if (!st || demo) return false;
+  if (!st || mode === 'demo') return false;
   var ns = nextSession();
   return st.stale || (ns && ns.s.date > st.trade_date);
 }
@@ -696,13 +742,15 @@ function renderTrack(perf) {
   c.dates.forEach(function (d, i) { idx[d] = i; });
   var ds = [], mine = [], mx = [], qq = [];
   var b0 = null, t0 = null;
+  var tk = c.series[tier()] ? tier() : 'Max';
+  $('#trackTier').textContent = tk;
   perf.curve.forEach(function (row, i) {
     var j = idx[row.date];
     if (j === undefined) return;
     if (b0 === null) { b0 = j; t0 = perf.twr[i]; }
     ds.push(row.date);
     mine.push(perf.twr[i] / t0);
-    mx.push(c.series.Max[j] / c.series.Max[b0]);
+    mx.push(c.series[tk][j] / c.series[tk][b0]);
     qq.push(c.series.QQQ[j] / c.series.QQQ[b0]);
   });
   if (ds.length < 5) { card.hidden = true; return; }
@@ -711,7 +759,7 @@ function renderTrack(perf) {
     dates: ds, height: 210, log: false, endLabels: true,
     series: [
       { name: '내 계좌', color: 'var(--ink)', values: mine },
-      { name: '2.0 Max', color: 'var(--c1)', dash: true, values: mx },
+      { name: '2.0 ' + tk, color: 'var(--c1)', dash: true, values: mx },
       { name: 'QQQ', color: 'var(--c4)', values: qq }
     ],
     fmtY: function (v) { return fmt.pct(v - 1, 0); }, fmtTip: function (v) { return fmt.pct(v - 1, 2); }
@@ -721,7 +769,7 @@ function renderTrack(perf) {
 }
 
 function maybeSelfHeal() {
-  if (demo || !D.state || !D.state.sessions || !D.state.sessions.length) return;
+  if (mode !== 'repo' || !D.state || !D.state.sessions || !D.state.sessions.length) return;
   var close = Date.parse(D.state.sessions[0].close_utc);
   var now = Date.now();
   if (!(close > 0) || now < close + 100 * 60000) return;
@@ -847,7 +895,7 @@ function renderOrders() {
     var md = $('#markDone');
     if (md) md.onclick = function () {
       confirmBox('리밸런싱 완료 처리', '보유 비중을 ' + st.stage + ' 기준으로 맞춘 것으로 기록합니다.', '완료 처리', function () {
-        mutate(function (led) { addEntry(led, { type: 'rebalance', date: lastTradeDate(led) || todayKST(), stage: st.stage, reason: 'manual' }); }, 'rebalance done ' + st.stage);
+        mutate(function (led) { addEntry(led, { type: 'rebalance', date: lastTradeDate(led) || todayKST(), stage: st.stage, tier: tier(), reason: 'manual' }); }, 'rebalance done ' + st.stage);
       });
     };
   }
@@ -1028,7 +1076,7 @@ function afterFills(led, mode) {
     var sells = plan.steps.pre.concat(plan.steps.close, plan.steps.post).filter(function (o) { return o.side === 'sell' && !o.extra; });
     var buyVal = plan.steps.pre.concat(plan.steps.close, plan.steps.post).filter(function (o) { return o.side === 'buy'; }).reduce(function (a, o) { return a + o.est; }, 0);
     if (!sells.length && buyVal < Math.max(C.opts(orderOpts()).minInvestUsd, 0.02 * plan.V)) {
-      addEntry(led, { type: 'rebalance', date: lastTradeDate(led) || todayKST(), stage: D.state.stage, reason: 'auto' });
+      addEntry(led, { type: 'rebalance', date: lastTradeDate(led) || todayKST(), stage: D.state.stage, tier: tier(), reason: 'auto' });
       setTimeout(function () { toast('리밸런싱 완료로 기록했습니다 (' + D.state.stage + ')'); }, 400);
     }
   } catch (e) { /* prices missing: leave it to the manual button */ }
@@ -1159,7 +1207,7 @@ function entryDialog(type, e) {
         if (Math.abs(diff) < 0.005) { toast('이미 같습니다'); return true; }
         n = { type: 'cash', date: today, kind: 'adjust', usd: diff, note: '실제 예수금 ' + act };
       } else if (type === 'rebalance') {
-        n = { type: 'rebalance', date: f.date, stage: f.stage, reason: 'manual' };
+        n = { type: 'rebalance', date: f.date, stage: f.stage, tier: e.tier || tier(), reason: 'manual' };
       }
       var id = e.id;
       mutate(function (led) {
@@ -1237,7 +1285,7 @@ var comparePromise = null;
 function loadCompare() {
   if (D.compare) return Promise.resolve(D.compare);
   if (!comparePromise) {
-    comparePromise = (demo ? fetch('demo/compare.json').then(function (r) { return r.json(); }) : ghRaw('out/compare.json', 'state'))
+    comparePromise = (mode === 'repo' ? ghRaw('out/compare.json', 'state') : mode === 'local' ? pubGet('compare.json') : fetch('demo/compare.json').then(function (r) { return r.json(); }))
       .then(function (c) { D.compare = c; return c; }, function (e) { comparePromise = null; throw e; });
   }
   return comparePromise;
@@ -1496,8 +1544,119 @@ function renderSettings() {
   $('#stBuf2').value = +(o.buyBuffer[2] * 100).toFixed(2);
   $('#stMin').value = o.minInvestUsd;
   $('#stFee').value = +((o.feeRate || 0) * 100).toFixed(4);
-  $('#ver').textContent = (demo ? '샘플 모드. ' : '') + '판정 ' + (D.state ? D.state.data_date : '-') + ', 불러온 시각 ' + (D.loadedAt ? fmt.kst(D.loadedAt.toISOString()) : '-');
-  $('#demoBtn').textContent = demo ? '내 데이터로 보기' : '샘플 데이터로 보기';
+  renderTierCard();
+  $('#ver').textContent = ({ demo: '샘플 모드. ', local: '이 휴대폰 전용. ' }[mode] || '') + '판정 ' + (D.state ? D.state.data_date : '-') + ', 불러온 시각 ' + (D.loadedAt ? fmt.kst(D.loadedAt.toISOString()) : '-');
+  $('#demoBtn').textContent = mode === 'demo' ? '내 데이터로 보기' : '샘플 데이터로 보기';
+}
+// ------------------------------------------------------------------ tier (운용 방식)
+/* Max, Core and Base share the same stage; each stage holds different funds and leverage.
+ * The table shows that difference and the backtest of each tier since 1991. */
+var TIER_NAMES = ['Max', 'Core', 'Base'];
+var STAGE_ORDER = ['TRIPOD', 'BIPOD', 'MONOPOD', 'NOPOD'];
+var tierPill = null;
+function tierLeverage(t, stage) {
+  var w = C.TIERS[t][stage], x = 0;
+  for (var k in w) x += w[k] * (C.LEVERAGE[k] || 0);
+  return Math.round(x * 100) / 100;
+}
+function tierFunds(t) {
+  var out = [];
+  STAGE_ORDER.forEach(function (s) { Object.keys(C.TIERS[t][s]).forEach(function (k) { if (k !== 'SGOV' && out.indexOf(k) < 0) out.push(k); }); });
+  return out;
+}
+function weightText(w) {
+  return Object.keys(w).map(function (k) { return k + ' ' + Math.round(w[k] * 100); }).join(', ');
+}
+function renderTierCard() {
+  var row = $('#tierSeg');
+  var fresh = !row.querySelector('.trk');
+  if (fresh) {
+    row.innerHTML = '<div class="trk"><span class="thumb" aria-hidden="true"></span>' + TIER_NAMES.map(function (t) {
+      return '<button role="tab" aria-selected="false" data-tier="' + t + '">' + t + '</button>';
+    }).join('') + '</div>';
+    tierPill = new UI.Pill($('.trk', row), $('.thumb', row));
+    $$('[data-tier]', row).forEach(function (b) { b.onclick = function () { setTier(b.dataset.tier); }; });
+  }
+  var cur = tier(), sel = null;
+  $$('[data-tier]', row).forEach(function (b) {
+    var on = b.dataset.tier === cur;
+    b.setAttribute('aria-selected', String(on));
+    if (on) sel = b;
+  });
+  if (sel && sel.offsetWidth) tierPill.to(sel, fresh);
+  $('#tierWhere').textContent = { repo: '카톡 주문에도 적용', local: '이 휴대폰에 저장', demo: '샘플' }[mode] || '';
+  var st = D.state;
+  if (st && C.TIERS[cur][st.stage]) {
+    $('#tierNow').textContent = '지금 판정 ' + st.stage + '에서 ' + cur + '는 ' + tierLeverage(cur, st.stage) + '배입니다 (' + weightText(C.TIERS[cur][st.stage]) + ').';
+  }
+  var m = D.compare && D.compare.metrics && D.compare.metrics.all;
+  var cell = function (t, html) { return '<td class="' + (t === cur ? 'on' : '') + '">' + html + '</td>'; };
+  var head = '<thead><tr><th>판정</th>' + TIER_NAMES.map(function (t) { return '<th class="' + (t === cur ? 'on' : '') + '">' + t + '</th>'; }).join('') + '</tr></thead>';
+  var rows = ['<tr><td>종목</td>' + TIER_NAMES.map(function (t) { return cell(t, '<span class="tk">' + tierFunds(t).join(', ') + '</span>'); }).join('') + '</tr>'];
+  STAGE_ORDER.forEach(function (s) {
+    rows.push('<tr><td>' + s + (st && st.stage === s ? '<span class="nowtag">지금</span>' : '') + '</td>' + TIER_NAMES.map(function (t) {
+      var x = tierLeverage(t, s);
+      return cell(t, x > 0 ? x + '배' : '현금');
+    }).join('') + '</tr>');
+  });
+  rows.push('<tr><td>연평균 수익률</td>' + TIER_NAMES.map(function (t) { return cell(t, m && m[t] ? fmt.pct(m[t].cagr, 1, true) : '-'); }).join('') + '</tr>');
+  rows.push('<tr><td>최대 낙폭</td>' + TIER_NAMES.map(function (t) { return cell(t, m && m[t] ? fmt.pct(m[t].mdd, 1) : '-'); }).join('') + '</tr>');
+  $('#tierTbl').innerHTML = head + '<tbody>' + rows.join('') + '</tbody>';
+  if (!m) loadCompare().then(function () { if (current === 'settings') renderTierCard(); }, function () { /* table keeps '-' */ });
+}
+function placeTierPill() {
+  var sel = $('#tierSeg [aria-selected=true]');
+  if (tierPill && sel && sel.offsetWidth) tierPill.to(sel, true);
+}
+function setTier(t) {
+  var prev = tier();
+  if (t === prev || C.TIERS[t] === undefined) return;
+  // move the selection at once; undo it if saving fails
+  $$('#tierSeg [data-tier]').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.tier === t)); });
+  tierPill.to($('#tierSeg [data-tier="' + t + '"]'));
+  var done = function () {
+    renderAll();
+    renderTierCard();
+    toast(t + ' 기준으로 바꿨습니다' + (mode === 'repo' ? '. 카톡 주문도 다음 실행부터 ' + t + ' 기준입니다' : ''), 'ok');
+  };
+  if (mode === 'local') {
+    var ls = store.get(LOCAL_SETTINGS_KEY, null) || {};
+    ls.tier = t;
+    store.set(LOCAL_SETTINGS_KEY, ls);
+    D.settings = localSettings();
+    done();
+  } else if (mode === 'demo') {
+    D.settings = Object.assign({}, D.settings, { tier: t });
+    done();
+  } else {
+    getFile('data/settings.json').then(function (f) {
+      var s = f.json;
+      s.tier = t;
+      return putFile('data/settings.json', s, f.sha, 'tier ' + t).then(function () { D.settings = s; done(); });
+    }).catch(function (e) {
+      toast('저장 실패: ' + e.message, 'err');
+      renderTierCard();
+    });
+  }
+}
+
+// Settings differ by mode: the device-only card replaces Kakao, and the GitHub card moves last.
+function applyMode() {
+  document.documentElement.setAttribute('data-mode', mode);
+  var local = mode === 'local';
+  $('#setLocal').hidden = !local;
+  $('#setKakao').hidden = local;
+  $('#runNow').hidden = local;
+  $('#gitLocalNote').hidden = !local;
+  var v = $('#v-settings'), git = $('#setGit');
+  if (local) v.appendChild(git);
+  else if (v.firstElementChild !== git) v.insertBefore(git, v.firstElementChild);
+}
+function modeBanner() {
+  if (mode === 'demo') banner('', '샘플 데이터로 보는 중입니다.', '샘플 끄기', function () { $('#demoBtn').click(); });
+  else if (mode === 'local' && !((store.get(LOCAL_LEDGER_KEY, null) || {}).entries || []).length) {
+    banner('', '판정은 매일 자동으로 받아오고, 기록은 이 휴대폰에만 저장됩니다. 운용 방식(Max, Core, Base)은 설정에서 고를 수 있습니다.', '설정', function () { show('settings'); });
+  }
 }
 function bindSettings() {
   $('#cfSave').onclick = function () {
@@ -1509,7 +1668,12 @@ function bindSettings() {
     $('#cfMsg').textContent = '확인 중';
     gh(repoPath()).then(function (r) { return r.json(); }).then(function (j) {
       $('#cfMsg').textContent = '연결됨: ' + j.full_name + (j.private ? ' (비공개)' : ' (공개 저장소입니다. 비공개로 바꾸세요)');
-      if (demo) { demo = false; if (location.hash === '#demo') history.replaceState(null, '', location.pathname); }
+      if (mode !== 'repo') {
+        mode = 'repo';
+        applyMode();
+        D.compare = null; comparePromise = null;
+        if (location.hash === '#demo') history.replaceState(null, '', location.pathname);
+      }
       clearBanners();
       load();
     }).catch(function (e) { $('#cfMsg').textContent = '실패: ' + accessError(e).message; });
@@ -1518,7 +1682,9 @@ function bindSettings() {
     confirmBox('토큰 지우기', '이 기기에서 GitHub 토큰을 지웁니다. 기록은 저장소에 그대로 남습니다.', '지우기', function () {
       cfg.token = '';
       store.set(CFG_KEY, cfg);
-      demo = true;
+      mode = 'local';
+      applyMode();
+      D.compare = null; comparePromise = null;
       clearBanners();
       load();
       renderSettings();
@@ -1530,26 +1696,28 @@ function bindSettings() {
   $('#kkLogin').onclick = function () {
     var key = $('#kkKey').value.trim();
     if (!key) { toast('카카오 REST API 키를 넣어 주세요'); return; }
-    if (demo) { toast('먼저 GitHub 토큰을 연결해 주세요'); return; }
+    if (mode !== 'repo') { toast('먼저 GitHub 토큰을 연결해 주세요'); return; }
     cfg.kakaoKey = key;
     store.set(CFG_KEY, cfg);
     store.set('tripod.kakao.pending', { at: Date.now() });
     location.href = 'https://kauth.kakao.com/oauth/authorize?response_type=code&client_id=' + encodeURIComponent(key) + '&redirect_uri=' + encodeURIComponent(REDIRECT) + '&scope=talk_message';
   };
   $('#kkResend').onclick = function () {
-    if (demo) { toast('샘플 모드에서는 보낼 수 없습니다'); return; }
+    if (mode !== 'repo') { toast(mode === 'demo' ? '샘플 모드에서는 보낼 수 없습니다' : 'GitHub 저장소를 연결해야 쓸 수 있습니다'); return; }
     dispatch('daily.yml', { force_send: 'true' }).then(function () { toast('요청했습니다. 2~3분 뒤 카톡이 옵니다'); }, function (e) { toast('실패: ' + e.message); });
   };
   $('#runNow').onclick = function () {
-    if (demo) { toast('샘플 모드입니다'); return; }
+    if (mode !== 'repo') { toast(mode === 'demo' ? '샘플 모드입니다' : 'GitHub 저장소를 연결해야 쓸 수 있습니다'); return; }
     dispatch('daily.yml', { force_send: 'false' }).then(function () { toast('요청했습니다. 2~3분 뒤 새로고침하세요'); }, function (e) { toast('실패: ' + e.message); });
   };
   $('#demoBtn').onclick = function () {
-    if (demo && cfg.token) { demo = false; history.replaceState(null, '', location.pathname); }
-    else { demo = true; history.replaceState(null, '', location.pathname + '#demo'); }
+    if (mode === 'demo') { mode = cfg.token ? 'repo' : 'local'; history.replaceState(null, '', location.pathname); }
+    else { mode = 'demo'; history.replaceState(null, '', location.pathname + '#demo'); }
+    applyMode();
     D.compare = null; comparePromise = null;
     clearBanners();
-    load().then(function () { renderSettings(); if (demo) banner('', '샘플 데이터로 보는 중입니다. 기록은 이 기기에만 저장됩니다.'); });
+    modeBanner();
+    load().then(function () { renderSettings(); });
   };
   $('#stSave').onclick = function () {
     var pctIn = function (id, def) { var v = parseNum($(id).value); return isNum(v) && v >= 0 ? v / 100 : def; };
@@ -1561,7 +1729,16 @@ function bindSettings() {
       minInvestUsd: isNum(parseNum($('#stMin').value)) ? parseNum($('#stMin').value) : cur.minInvestUsd,
       feeRate: pctIn('#stFee', cur.feeRate || 0)
     };
-    if (demo) { D.settings = Object.assign({}, D.settings, { orders: orders }); renderAll(); toast('샘플 모드라 이 기기에서만 바뀝니다'); return; }
+    if (mode === 'demo') { D.settings = Object.assign({}, D.settings, { orders: orders }); renderAll(); toast('샘플 모드라 이 기기에서만 바뀝니다'); return; }
+    if (mode === 'local') {
+      var ls = store.get(LOCAL_SETTINGS_KEY, null) || {};
+      ls.orders = orders;
+      store.set(LOCAL_SETTINGS_KEY, ls);
+      D.settings = localSettings();
+      renderAll();
+      toast('저장했습니다');
+      return;
+    }
     getFile('data/settings.json').then(function (f) {
       var s = f.json;
       s.orders = orders;
@@ -1604,7 +1781,7 @@ function handleKakaoReturn() {
   if (!code && !err) return;
   history.replaceState(null, '', location.pathname + (location.hash || ''));
   if (err) { banner('err', '카카오 연결이 취소되었습니다: ' + (q.get('error_description') || err)); return; }
-  if (demo) { banner('err', 'GitHub 토큰이 없어 카카오 연결을 마칠 수 없습니다. 설정에서 토큰을 넣고 다시 연결해 주세요.'); return; }
+  if (mode !== 'repo') { banner('err', 'GitHub 토큰이 없어 카카오 연결을 마칠 수 없습니다. 설정에서 토큰을 넣고 다시 연결해 주세요.'); return; }
   var started = Date.now();
   banner('warn', '카카오 연결 중입니다. 1~2분 걸립니다.');
   dispatch('kakao-auth.yml', { code: code, redirect_uri: REDIRECT }).then(function () {
@@ -1629,7 +1806,7 @@ function handleKakaoReturn() {
 // ------------------------------------------------------------------ all
 function renderAll() {
   var st = D.state;
-  $('#meta').textContent = st ? fmt.day(st.data_date) + ' 종가' : (demo ? '샘플' : '판정 대기');
+  $('#meta').textContent = st ? fmt.day(st.data_date) + ' 종가' : (mode === 'demo' ? '샘플' : '판정 대기');
   try { renderToday(); } catch (e) { console.error(e); }
   try { renderOrders(); } catch (e) { console.error(e); }
   try { renderRecords(); } catch (e) { console.error(e); }
@@ -1664,8 +1841,8 @@ function init() {
   });
   tabs.select(0, { instant: true });
   headerSync = bindHeader();
-  window.addEventListener('resize', placePeriodPill);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placePeriodPill(); if (current !== 'settings') tabs.select(TABS.indexOf(current), { instant: true }); });
+  window.addEventListener('resize', function () { placePeriodPill(); placeTierPill(); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placePeriodPill(); placeTierPill(); if (current !== 'settings') tabs.select(TABS.indexOf(current), { instant: true }); });
   $('#btnSettings').onclick = function () {
     if (current === 'settings') show(lastTab, { restore: true }); else show('settings');
   };
@@ -1696,11 +1873,12 @@ function init() {
     });
   }
   var cache = store.get(CACHE_KEY, null);
-  if (!demo && cache && cache.state) {
+  if (mode === 'repo' && cache && cache.state) {
     D.state = cache.state; D.prices = cache.prices; D.ledger = cache.ledger || D.ledger; D.settings = cache.settings; D.kakao = cache.kakao; D.history = cache.history || null;
     renderAll();
   }
-  if (demo) banner('', cfg.token ? '샘플 데이터로 보는 중입니다.' : '샘플 데이터로 보는 중입니다. 설정에서 GitHub 토큰을 넣으면 내 기록으로 바뀝니다.', cfg.token ? null : '설정', function () { show('settings'); });
+  applyMode();
+  modeBanner();
   var h = location.hash.replace('#', '');
   load().then(function () {
     handleKakaoReturn();

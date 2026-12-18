@@ -147,6 +147,20 @@ textarea.in{height:auto;min-height:140px;padding:12px 14px;font-family:ui-monosp
 .seg button{position:relative;z-index:1;min-height:32px;padding:0 13px;border:0;border-radius:16px;background:none;color:var(--sub);font-size:var(--t-foot);letter-spacing:.004em;white-space:nowrap;cursor:pointer;transition:color .2s}
 .seg button[aria-selected=true]{color:var(--ink);font-weight:700}
 
+/* three equal options (운용 방식) */
+.seg.fit{margin:0;padding:0;-webkit-mask-image:none;mask-image:none}
+.seg.fit .trk{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.seg.fit button{font-size:var(--t-callout);min-height:38px}
+#tierTbl{font-size:var(--t-foot)}
+#tierTbl th,#tierTbl td{padding:8px 6px;text-align:center}
+#tierTbl th:first-child,#tierTbl td:first-child{text-align:left;padding-left:0;white-space:nowrap}
+#tierTbl .on{background:var(--tint);font-weight:700}
+#tierTbl thead .on{border-radius:10px 10px 0 0}
+#tierTbl tr:last-child .on{border-radius:0 0 10px 10px}
+#tierTbl .tk{font-size:var(--t-cap);line-height:1.35;color:var(--sub)}
+#tierTbl .on .tk{color:var(--ink)}
+#tierTbl .nowtag{display:inline-block;margin-left:4px;font-size:var(--t-cap2);font-weight:700;color:#fff;background:var(--blue);border-radius:999px;padding:1px 6px;vertical-align:1px}
+
 /* ---------- toast: a glass capsule that materializes above the tab bar and leaves the way it came */
 .toast{display:none;position:fixed;inset:auto auto calc(var(--tabh) + var(--tabgap) + 14px) 50%;margin:0;border:0;z-index:30;max-width:min(92vw,440px);width:max-content;height:auto;overflow:visible;
   padding:10px 18px 10px 12px;border-radius:999px;align-items:center;gap:9px;color:var(--ink);font-size:var(--t-sub);font-weight:700;letter-spacing:.006em;line-height:1.4;
@@ -390,7 +404,7 @@ ul.wi li:last-child{border-bottom:0}
     <p class="tiny sub" style="margin-top:12px">누적 수익률은 원금 대비입니다. 연평균, 월평균, 최대 낙폭은 입출금 영향을 뺀 시간가중 수익률 기준이고, 원화 기준에는 환율 변동이 포함됩니다.</p>
   </section>
   <section class="card"><h2>평가금액과 원금<small>달러</small></h2><div class="chart" id="perfChart"></div></section>
-  <section class="card" id="trackCard" hidden><h2>내 계좌와 2.0 Max 백테스트<small>시작일 이후, 시간가중</small></h2><div class="chart" id="trackChart"></div><p class="tiny sub" id="trackNote" style="margin-top:8px"></p></section>
+  <section class="card" id="trackCard" hidden><h2>내 계좌와 2.0 <span id="trackTier">Max</span> 백테스트<small>시작일 이후, 시간가중</small></h2><div class="chart" id="trackChart"></div><p class="tiny sub" id="trackNote" style="margin-top:8px"></p></section>
   <section class="card"><h2>종목별</h2><div class="scroll"><table class="num" id="perfTbl"></table></div></section>
 </div>
 
@@ -424,7 +438,8 @@ ul.wi li:last-child{border-bottom:0}
 </div>
 
 <div class="view" id="v-settings">
-  <section class="card"><h2>GitHub 연결</h2>
+  <section class="card" id="setGit"><h2>GitHub 연결</h2>
+    <p class="small" id="gitLocalNote" hidden>직접 GitHub 저장소를 운영하는 경우에만 씁니다. 지금은 이 휴대폰에 기록하고 있습니다.</p>
     <p class="small sub">기록은 비공개 저장소에 저장됩니다. 토큰은 이 기기 브라우저에만 보관됩니다.</p>
     <div class="grid2">
       <div><label class="f" for="cfOwner">계정</label><input class="in" id="cfOwner" autocomplete="off"></div>
@@ -435,7 +450,17 @@ ul.wi li:last-child{border-bottom:0}
     <div class="row" style="margin-top:14px"><button class="btn pri" id="cfSave">저장하고 연결 확인</button><button class="btn ghost" id="cfForget">이 기기에서 토큰 지우기</button></div>
     <p class="small" id="cfMsg" style="margin-top:8px"></p>
   </section>
-  <section class="card"><h2>카카오톡 알림</h2>
+  <section class="card" id="setLocal" hidden><h2>이 휴대폰 전용</h2>
+    <p class="small">판정과 가격은 매일 자동으로 받아오고, 입금과 체결 기록은 이 휴대폰에만 저장됩니다. 다른 사람의 기록이나 저장소와 섞이지 않습니다.</p>
+    <p class="tiny sub" style="margin-top:8px">휴대폰을 바꾸기 전에 아래 '기록 백업'에서 JSON을 복사해 두세요. 홈 화면 아이콘을 지우면 기록이 함께 지워질 수 있습니다.</p>
+  </section>
+  <section class="card" id="setTier"><h2>운용 방식<small id="tierWhere"></small></h2>
+    <div class="seg fit" id="tierSeg" role="tablist" aria-label="운용 방식"></div>
+    <p class="small" id="tierNow" style="margin-top:12px"></p>
+    <div class="scroll" style="margin-top:6px"><table class="num" id="tierTbl"></table></div>
+    <p class="tiny sub" id="tierNote" style="margin-top:10px">판정(TRIPOD, BIPOD, MONOPOD, NOPOD)은 세 방식이 같고, 판정마다 담는 종목과 배수가 다릅니다. 연평균 수익률과 최대 낙폭은 1991년부터 판정 다음 거래일 종가에 사고판다고 가정한 백테스트이고, ETF 상장 전 기간은 지수로 만든 합성 수익률이라 실제 결과와 다를 수 있습니다.</p>
+  </section>
+  <section class="card" id="setKakao"><h2>카카오톡 알림</h2>
     <p class="small" id="kkStatus">상태 확인 중</p>
     <label class="f" for="kkKey">카카오 REST API 키</label>
     <input class="in" id="kkKey" autocomplete="off">
@@ -475,8 +500,8 @@ ul.wi li:last-child{border-bottom:0}
 <dialog id="dlg" aria-labelledby="dlgTitle"><div class="scrim"></div><form method="dialog" id="dlgForm" class="sheet" tabindex="-1" autofocus><div class="grab" aria-hidden="true"></div><div class="dh" id="dlgTitle"></div><div class="db" id="dlgBody"></div><p class="dmsg" id="dlgMsg" role="alert" hidden></p><div class="df" id="dlgFoot"></div></form></dialog>
 <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"><span class="ti"></span><span class="tt"></span></div>
 
-<script src="ui.js?v=20261218"></script>
-<script src="core.js?v=20261218"></script>
-<script src="app.js?v=20261218"></script>
+<script src="ui.js?v=20261218b"></script>
+<script src="core.js?v=20261218b"></script>
+<script src="app.js?v=20261218b"></script>
 </body>
 </html>
